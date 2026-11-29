@@ -1,0 +1,48 @@
+# PH 遥测归档
+
+PH 只接收遥测并上传对象。已有 VictoriaMetrics、VictoriaLogs 和 VictoriaTraces 查询节点可以继续提供在线查询。恢复时，从 S3 下载对象，在需要查询的数据节点上校验并回放。归档对象采用原始上报格式，Victoria 的在线数据库目录和备份格式另有用途。
+
+```text
+10.67.0.5 采集端
+  ├─ 归档 → HTTPS Fluxgate → PH vmauth → 归档服务 → S3FS → S3
+  └─ 实时 → 查询节点的 VictoriaMetrics / VictoriaLogs / VictoriaTraces ← Grafana
+
+历史回放 → 查询节点直接从 S3 下载 → 校验并导入对应 Victoria 引擎
+```
+
+| 信号 | 接收路径 | 格式 |
+| --- | --- | --- |
+| 指标 | `/api/v1/write` | Prometheus Remote Write v1 |
+| 日志 | `/insert/jsonline` | JSON Lines，支持 gzip |
+| 日志 | `/v1/logs`、`/insert/opentelemetry/v1/logs` | OTLP/HTTP |
+| 链路 | `/v1/traces`、`/insert/opentelemetry/v1/traces` | OTLP/HTTP |
+
+需要实时查询时，从采集端双投，在线写入和归档写入各自使用独立的队列。查询节点为在线保留窗口提供块盘和索引。回放到独立恢复实例可避免把同一批历史数据重复导入在线实例。
+
+vmagent 用 `-remoteWrite.forcePromProto` 发送 Prometheus 协议。Vector 用 `application/x-ndjson` 发送 JSON Lines。需要日志流字段、时间字段或租户时，用协议支持的请求头，归档端拒绝查询参数。OTLP 使用 JSON 或 protobuf，可用 gzip。单批请求最大 4 MiB，最多同时处理 4 批。采集端保留有上限的持久队列，并在收到 503 时重试。
+
+## 安装
+
+1. 在构建机使用 Go 1.25 或更新版本，从本目录以 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o victoria-archive .` 构建。按 PH 的架构选用二进制。
+2. 在目标安装发行版提供的 `s3fs` 软件包，建立无登录权限的 `victoria-archive` 系统用户和同名组。安装二进制到 `/usr/local/bin/victoria-archive`，复制 `systemd/` 中的服务和缓存挂载单元到 `/etc/systemd/system/`。
+3. 将 `srv-victoria_archive.mount.example` 渲染为 `srv-victoria_archive.mount`。填写归档专用桶、服务 UID 和 GID。S3 兼容端点可追加 `url=https://...`、`endpoint=...` 和按提供商要求配置 `use_path_request_style`。生产凭据由系统管理流程以 root 所有、0600 权限放入模板指定的运行时文件，重启时需先重新注入。归档 S3 身份限制在专用桶内所需的读取、列举和写入操作。桶的保留和清理由存储侧管理。PH 缓存挂载上限为 64 MiB。
+4. 执行 `systemctl daemon-reload` 和 `systemctl start victoria-archive.service`。按 `vmauth.yaml.example` 渲染独立写入身份和路由。用现有 Fluxgate TLS 监听转发到仅绑定环回的 vmauth，再让上报客户端调用该入口。
+5. 从采集端发送带独立标记的指标、日志和链路各一批。用独立只读 S3 身份直接下载三个对象并校验负载。确认未授权请求被拒。用测试桶验证存储中断时返回 503、恢复后能重试，重启后也能从 S3 读取对象。验收后启用服务随系统启动。
+
+## 对象格式
+
+键名为 `<signal>/YYYY/MM/DD/HH/<接收时间>-<随机ID>.batch`，时间统一 UTC。第一行是 UTF-8 JSON 元数据，换行后的全部字节是原始请求体。元数据记录协议路径、允许回放的请求头、请求体长度和 SHA-256，不保存入口鉴权信息。
+
+写入遵循 S3FS 的 `fsync` 和关闭语义，两者成功后才应答。写入失败可能留下残缺对象。回放前同时校验长度和 SHA-256，跳过校验失败的对象。网络超时后发送端重试可能形成重复归档，回放侧按需要消重。原始请求体可能含敏感字段，由采集端在发送前脱敏。
+
+回放时将 `/v1/traces` 和 `/v1/logs` 映射到对应 Victoria 引擎的 `/insert/opentelemetry/...` 路径。使用经授权的独立写凭据，并保留记录的压缩方式和协议头。
+
+在查询节点运行下列命令。用只读 S3 身份下载选定范围，在需要回放的 Victoria 实例中配置覆盖该时间范围的保留期。
+
+```sh
+aws s3 cp 's3://ARCHIVE_BUCKET/metrics/YYYY/MM/DD/HH/OBJECT.batch' ./object.batch
+python3 replay.py ./object.batch
+python3 replay.py ./object.batch --target http://127.0.0.1:8428
+```
+
+按信号选择对应 Victoria 实例的地址。远端回放入口使用 HTTPS，可用权限为 0600 的 `--netrc` 文件传入写身份。Grafana 使用查询节点的数据源。S3 对象要先经过上述回放才能通过 Victoria 查询。

@@ -1,0 +1,12 @@
+[Unit]
+Description=S3FS mount for Victoria telemetry batches
+Wants=network-online.target
+BindsTo=run-victoria_archive_cache.mount
+After=network-online.target run-victoria_archive_cache.mount
+
+[Mount]
+What=ARCHIVE_BUCKET
+Where=/srv/victoria_archive
+Type=fuse.s3fs
+Options=_netdev,nosuid,nodev,noexec,allow_other,default_permissions,uid=ARCHIVE_UID,gid=ARCHIVE_GID,umask=0077,mp_umask=0077,nomultipart,tmpdir=/run/victoria_archive_cache,passwd_file=/run/victoria_archive_s3fs.passwd
+TimeoutSec=45s
