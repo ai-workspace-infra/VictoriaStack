@@ -1,0 +1,16 @@
+[Unit]
+Description=S3FS mount for the dedicated SIT Victoria archive bucket
+Wants=network-online.target
+BindsTo=run-victoria_archive_cache.mount
+After=network-online.target run-victoria_archive_cache.mount
+AssertPathExists=/etc/credstore.encrypted/victoria-archive-bootstrap
+
+[Mount]
+What=sit-victoria-archive
+Where=/srv/victoria_archive
+Type=fuse.s3fs
+Options=_netdev,rw,nosuid,nodev,noexec,allow_other,default_permissions,uid=ARCHIVE_UID,gid=ARCHIVE_GID,umask=0077,mp_umask=0077,nomultipart,tmpdir=/run/victoria_archive_cache,url=https://s3.ap-northeast-1.amazonaws.com,endpoint=ap-northeast-1,use_path_request_style,credlib=/usr/local/lib/victoria-archive-cred.so,complement_stat,connect_timeout=8,readwrite_timeout=20,retries=2
+TimeoutSec=45s
+
+[Install]
+WantedBy=remote-fs.target

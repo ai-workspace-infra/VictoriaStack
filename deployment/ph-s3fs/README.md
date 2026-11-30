@@ -46,3 +46,12 @@ python3 replay.py ./object.batch --target http://127.0.0.1:8428
 ```
 
 按信号选择对应 Victoria 实例的地址。远端回放入口使用 HTTPS，可用权限为 0600 的 `--netrc` 文件传入写身份。Grafana 使用查询节点的数据源。S3 对象要先经过上述回放才能通过 Victoria 查询。
+
+## PH 的 AWS STS 续期
+
+PH 使用 `systemd/srv-victoria_archive.sts.mount.example`。由主机交付流程填入已有服务 UID/GID，再安装为 `srv-victoria_archive.mount`。保留 `run-victoria_archive_cache.mount`。
+
+- 在与 PH 同架构的 Linux 构建环境运行 `cc -O2 -Wall -Wextra -Werror -shared -fPIC credentials/s3fs-sts.c -o victoria-archive-cred.so`。安装到 `/usr/local/lib/victoria-archive-cred.so`，安装辅助程序到 `/usr/local/libexec/victoria-archive-sts`。二者由 root 管理。
+- IAM 引导身份仅可签发名为 `ph-archive` 的联邦会话，并对专用桶执行 `GetBucketLocation`、`ListBucket`、`GetObject` 和 `PutObject`。辅助程序为每个会话显式附加同范围策略。
+- 通过主机专用的安全交付渠道，将引导 Access Key ID 和 Secret Access Key 分两行送入 `systemd-creds encrypt --with-key=host --name=archive-bootstrap - /etc/credstore.encrypted/victoria-archive-bootstrap`。加密输出仅 root 可访问。换机时在新主机重新加密。
+- 确认网关无活动写入后切换挂载单元。验证 systemd 配置、S3FS 挂载和服务账号读写，随后启用开机挂载。检查 `journalctl -t victoria-archive-sts` 中的签发时间。S3FS 在请求时刷新临近到期的会话；续期验收需证明挂载 ID 保持不变，刷新后对象可读写。
