@@ -1,0 +1,19 @@
+[Unit]
+Description=Authentication for the PH Victoria archive receiver
+Wants=victoria-archive.service
+After=victoria-archive.service
+
+[Service]
+DynamicUser=yes
+LoadCredential=auth.yaml:/run/victoria_archive_vmauth.yaml
+ExecStart=/usr/local/bin/vmauth-prod -httpListenAddr=127.0.0.1:18427 -auth.config=%d/auth.yaml
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
