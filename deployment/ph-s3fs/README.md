@@ -25,7 +25,7 @@ vmagent 用 `-remoteWrite.forcePromProto` 发送 Prometheus 协议。Vector 用 
 
 1. 在构建机使用 Go 1.25 或更新版本，从本目录以 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o victoria-archive .` 构建。按 PH 的架构选用二进制。
 2. 在目标安装发行版提供的 `s3fs` 软件包，建立无登录权限的 `victoria-archive` 系统用户和同名组。安装二进制到 `/usr/local/bin/victoria-archive`，复制 `systemd/` 中的服务和缓存挂载单元到 `/etc/systemd/system/`。
-3. 将 `srv-victoria_archive.mount.example` 渲染为 `srv-victoria_archive.mount`。填写归档专用桶、服务 UID 和 GID。S3 兼容端点可追加 `url=https://...`、`endpoint=...` 和按提供商要求配置 `use_path_request_style`。生产凭据由系统管理流程以 root 所有、0600 权限放入模板指定的运行时文件，重启时需先重新注入。归档 S3 身份限制在专用桶内所需的读取、列举和写入操作。桶的保留和清理由存储侧管理。PH 缓存挂载上限为 64 MiB。
+3. 将 `srv-victoria_archive.mount.example` 渲染为 `srv-victoria_archive.mount`。填写归档专用桶、服务 UID 和 GID。S3 兼容端点可追加 `url=https://...`、`endpoint=...` 和按提供商要求配置 `use_path_request_style`。生产凭据由系统管理流程以 root 所有、0600 权限放入模板指定的运行时文件，重启时需先重新注入。归档 S3 身份限制在专用桶内所需的读取、列举和写入操作。桶的保留和清理由存储侧管理。PH 的临时挂载按需使用内存，容量上限为 160 MiB。S3FS 1.97 在当前参数下要求至少 110 MB 可用空间。160 MiB 已通过隔离的 S3FS 1.97 写入及拒绝写入测试，目标主机仍需核对实际版本和可用内存。
 4. 执行 `systemctl daemon-reload` 和 `systemctl start victoria-archive.service`。按 `vmauth.yaml.example` 渲染独立写入身份和路由。用现有 Fluxgate TLS 监听转发到仅绑定环回的 vmauth，再让上报客户端调用该入口。
 5. 从采集端发送带独立标记的指标、日志和链路各一批。用独立只读 S3 身份直接下载三个对象并校验负载。确认未授权请求被拒。用测试桶验证存储中断时返回 503、恢复后能重试，重启后也能从 S3 读取对象。验收后启用服务随系统启动。
 

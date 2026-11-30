@@ -5,4 +5,4 @@ Description=Bounded temporary working space for Victoria archive S3FS
 What=tmpfs
 Where=/run/victoria_archive_cache
 Type=tmpfs
-Options=size=64M,mode=0700,nosuid,nodev,noexec
+Options=size=160M,mode=0700,nosuid,nodev,noexec
