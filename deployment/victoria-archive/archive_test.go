@@ -123,22 +123,22 @@ func TestRejectFailedBatches(t *testing.T) {
 }
 
 func TestFluxgateHostRouteUsesSeparateTLSHostAndLoopbackVmauth(t *testing.T) {
-	config, err := os.ReadFile("fluxgate-host.conf.example")
+	config, err := os.ReadFile("fluxgate-site.conf.example")
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(config)
 	for _, want := range []string{
 		"victoria-archive.svc.plus {",
-		"{$VICTORIA_ARCHIVE_TLS_CERT_FILE}",
-		"{$VICTORIA_ARCHIVE_TLS_KEY_FILE}",
+		"/etc/fluxgate/tls/victoria-archive.svc.plus.fullchain.pem",
+		"/etc/fluxgate/tls/victoria-archive.svc.plus.key",
 		"reverse_proxy 127.0.0.1:18427",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("Fluxgate host route is missing %q", want)
 		}
 	}
-	if strings.Contains(text, "handle_path") || strings.Contains(text, "victoria-archive.svc.plus:443") {
-		t.Fatal("archive route must use its own hostname on the existing HTTPS listener")
+	if strings.Contains(text, "handle_path") || strings.Contains(text, "VICTORIA_ARCHIVE_TLS") || strings.Contains(text, "victoria-archive.svc.plus:443 {") {
+		t.Fatal("archive route must use a literal Fluxgate site block on the existing HTTPS listener")
 	}
 }

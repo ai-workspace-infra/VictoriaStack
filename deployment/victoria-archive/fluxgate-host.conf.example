@@ -1,8 +1,0 @@
-# Add as a separate site block to the existing Fluxgate Caddyfile.
-# Fluxgate retains its existing :443 listener. These environment variables
-# must resolve to the certificate/key paths delivered by the TLS owner, and
-# the certificate SAN must cover victoria-archive.svc.plus.
-victoria-archive.svc.plus {
-	tls {$VICTORIA_ARCHIVE_TLS_CERT_FILE} {$VICTORIA_ARCHIVE_TLS_KEY_FILE}
-	reverse_proxy 127.0.0.1:18427
-}
