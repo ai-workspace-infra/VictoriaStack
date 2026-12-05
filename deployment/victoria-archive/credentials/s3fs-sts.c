@@ -6,7 +6,7 @@
 
 const char *VersionS3fsCredential(bool detail) {
     (void)detail;
-    return "ph-archive-sts-v1";
+    return "sit-victoria-archive-sts-v1";
 }
 
 bool UpdateS3fsCredential(char **id, char **secret, char **token,

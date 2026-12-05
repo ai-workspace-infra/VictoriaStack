@@ -121,3 +121,24 @@ func TestRejectFailedBatches(t *testing.T) {
 		t.Fatalf("unavailable filesystem acknowledged a write: %d", rec.Code)
 	}
 }
+
+func TestFluxgateHostRouteUsesSeparateTLSHostAndLoopbackVmauth(t *testing.T) {
+	config, err := os.ReadFile("fluxgate-host.conf.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(config)
+	for _, want := range []string{
+		"victoria-archive.svc.plus {",
+		"{$VICTORIA_ARCHIVE_TLS_CERT_FILE}",
+		"{$VICTORIA_ARCHIVE_TLS_KEY_FILE}",
+		"reverse_proxy 127.0.0.1:18427",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("Fluxgate host route is missing %q", want)
+		}
+	}
+	if strings.Contains(text, "handle_path") || strings.Contains(text, "victoria-archive.svc.plus:443") {
+		t.Fatal("archive route must use its own hostname on the existing HTTPS listener")
+	}
+}

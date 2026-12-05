@@ -1,5 +1,5 @@
 [Unit]
-Description=Authentication for the PH Victoria archive receiver
+Description=Authentication for the Victoria telemetry archive receiver
 Wants=victoria-archive.service
 After=victoria-archive.service
 

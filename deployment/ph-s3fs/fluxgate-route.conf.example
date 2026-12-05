@@ -1,4 +1,0 @@
-# Insert inside the existing PH hostname block before the fallback route.
-handle_path /victoria-archive/* {
-    reverse_proxy 127.0.0.1:18427
-}
