@@ -1,0 +1,15 @@
+# Render the password from a secret source. Run vmauth on 127.0.0.1
+# behind the existing Fluxgate TLS listener.
+users:
+  - username: sit-telemetry-archive
+    password: REPLACE_FROM_SECRET_STORE
+    url_map:
+      - src_paths:
+          - /api/v1/write
+          - /insert/jsonline
+          - /v1/logs
+          - /v1/traces
+          - /insert/opentelemetry/v1/logs
+          - /insert/opentelemetry/v1/traces
+        url_prefix: http://127.0.0.1:18428
+        retry_status_codes: []

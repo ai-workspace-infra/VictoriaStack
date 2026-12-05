@@ -1,0 +1,8 @@
+# Install as /etc/fluxgate/conf.d/victoria-archive.svc.plus.conf.
+# /etc/fluxgate/Fluxgatefile imports conf.d/*.conf and binds the existing :443 listener.
+# TLS files are delivered by the TLS owner; the certificate SAN must include
+# victoria-archive.svc.plus. Do not reuse a certificate belonging to another site.
+victoria-archive.svc.plus {
+	tls /etc/fluxgate/tls/victoria-archive.svc.plus.fullchain.pem /etc/fluxgate/tls/victoria-archive.svc.plus.key
+	reverse_proxy 127.0.0.1:18427
+}
