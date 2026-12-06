@@ -1,0 +1,22 @@
+[Unit]
+Description=Victoria telemetry S3FS archive receiver
+BindsTo=srv-victoria_archive.mount
+After=srv-victoria_archive.mount
+
+[Service]
+User=victoria-archive
+Group=victoria-archive
+ExecStart=/usr/local/bin/victoria-archive -mount=/srv/victoria_archive
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/srv/victoria_archive
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

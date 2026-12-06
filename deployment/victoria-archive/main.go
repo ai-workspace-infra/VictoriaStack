@@ -1,0 +1,59 @@
+//go:build linux
+
+package main
+
+import (
+	"flag"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"strconv"
+	"syscall"
+	"time"
+)
+
+func main() {
+	port := flag.Int("port", 18428, "loopback HTTP port")
+	mount := flag.String("mount", "/srv/victoria_archive", "s3fs mount point")
+	flag.Parse()
+
+	root, err := os.OpenRoot(*mount)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer root.Close()
+	if err := requireFuse(root); err != nil {
+		log.Fatal(err)
+	}
+
+	server := http.Server{
+		Addr:              net.JoinHostPort("127.0.0.1", strconv.Itoa(*port)),
+		Handler:           &gateway{root: root, slots: make(chan struct{}, 4)},
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      90 * time.Second,
+		IdleTimeout:       30 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+	}
+	log.Fatal(server.ListenAndServe())
+}
+
+// Keep using the opened filesystem after startup. If the mount disconnects,
+// operations fail on that filesystem instead of falling through to the root disk.
+func requireFuse(root *os.Root) error {
+	dir, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	var stat syscall.Statfs_t
+	if err := syscall.Fstatfs(int(dir.Fd()), &stat); err != nil {
+		return err
+	}
+	const fuseSuperMagic = 0x65735546
+	if stat.Type != fuseSuperMagic {
+		return &os.PathError{Op: "require FUSE", Path: root.Name(), Err: syscall.ENODEV}
+	}
+	return nil
+}
