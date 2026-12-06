@@ -3,8 +3,8 @@
 远端归档节点只接收遥测并上传对象，不运行 Victoria 查询引擎。计算节点上的 VictoriaMetrics、VictoriaLogs 和 VictoriaTraces 继续提供在线查询。恢复时，从 S3 下载对象，在隔离的查询/恢复节点上校验并回放。归档对象采用原始上报格式，不能替代 Victoria 的在线数据库目录或原生备份格式。
 
 ```text
-10.67.0.5 采集端
-  ├─ 归档 → https://victoria-archive.svc.plus:443 → Fluxgate → vmauth → 归档服务 → S3FS → S3
+SIT 采集端
+  ├─ 归档 → https://victoria-archive-hk.svc.plus → Fluxgate → vmauth → 归档服务 → S3FS → S3
   └─ 实时 → 查询节点的 VictoriaMetrics / VictoriaLogs / VictoriaTraces ← Grafana
 
 历史回放 → 查询节点直接从 S3 下载 → 校验并导入对应 Victoria 引擎
@@ -21,19 +21,27 @@
 
 vmagent 用 `-remoteWrite.forcePromProto` 发送 Prometheus 协议。Vector 用 `application/x-ndjson` 发送 JSON Lines。需要日志流字段、时间字段或租户时，用协议支持的请求头，归档端拒绝查询参数。OTLP 可用 gzip。向 SIT 当前的 VictoriaTraces v0.1.0 回放时，采集端使用 OTLP/HTTP protobuf。单批请求最大 4 MiB，最多同时处理 4 批。采集端保留有上限的持久队列，并在收到 503 时重试。
 
-## 安装
+## 香港部署
 
-1. 在构建机使用 Go 1.25 或更新版本，从本目录以 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o victoria-archive .` 构建。按归档节点架构选用二进制。
-2. 在目标安装发行版提供的 `s3fs` 软件包，建立无登录权限的 `victoria-archive` 系统用户和同名组。安装二进制到 `/usr/local/bin/victoria-archive`，复制 `systemd/` 中的服务和缓存挂载单元到 `/etc/systemd/system/`。
-3. 将 `srv-victoria_archive.mount.example` 渲染为 `srv-victoria_archive.mount`。填写归档专用桶、服务 UID 和 GID。S3 兼容端点可追加 `url=https://...`、`endpoint=...` 和按提供商要求配置 `use_path_request_style`。生产凭据由系统管理流程以 root 所有、0600 权限放入模板指定的运行时文件，重启时需先重新注入。S3FS 凭据按专用桶授权 `GetBucketLocation`、`ListBucket`、`GetObject` 和 `PutObject`，不授予 `DeleteObject`；归档 HTTP 服务只实现接收/写入接口，不提供对象查询或删除 API。严格 write-only 身份若为硬性要求，应改用经验证的直接 PutObject 上传实现，而不是假设 S3FS 可以无读取/列举权限运行。桶的保留和清理由存储侧管理。S3FS 临时挂载按需使用内存，容量上限为 160 MiB。S3FS 1.97 在当前参数下要求至少 110 MB 可用空间。160 MiB 已通过隔离的 S3FS 1.97 写入及拒绝写入测试，目标主机仍需核对实际版本和可用内存。
-4. 执行 `systemctl daemon-reload` 和 `systemctl start victoria-archive.service`。安装固定版本的 `vmauth-prod` 到 `/usr/local/bin/`，并加载 `victoria-archive-vmauth.service`。用独立写身份渲染 `vmauth.yaml.example`，由系统管理流程将配置注入 `/run/victoria_archive_vmauth.yaml`，权限为 root:root 0600。vmauth 仅监听本机 18427 端口。将 `fluxgate-site.conf.example` 安装为 `/etc/fluxgate/conf.d/victoria-archive.svc.plus.conf`。目标节点现有 Fluxgate 以 `/etc/fluxgate/Fluxgatefile` 启动并导入 `conf.d/*.conf`；新站点复用当前 443 listener，不新建端口或覆盖旧路由。TLS owner 需把证书和私钥分别交付到 `/etc/fluxgate/tls/victoria-archive.svc.plus.fullchain.pem` 与 `/etc/fluxgate/tls/victoria-archive.svc.plus.key`，证书 SAN 必须包含该 hostname；不复用现有其他站点证书。用目标主机正在运行的 Fluxgate 版本执行 `fluxgate validate --strict-gitops --offline --config /etc/fluxgate/Fluxgatefile`，然后通过 `fluxgate reload` 热加载。One 私网 DNS 由 IaC/DNS owner 将该独立域名指向归档节点 One IP。客户端直接向 `/api/v1/write`、`/insert/jsonline`、`/v1/logs` 或 `/v1/traces` 发送，不增加路径前缀。
-5. 使用 `curl --resolve victoria-archive.svc.plus:443:<归档节点One IP>` 分别验证 TLS SAN/证书链、Host/SNI 路由和归档 Basic Auth，不修改公网 DNS。随后从采集端发送带独立标记的指标、日志和链路各一批。用独立只读 S3 身份下载三个对象并校验负载。确认未授权请求被拒。用测试桶验证存储中断时返回 503、恢复后能重试，重启后也能从 S3 读取对象。验收后启用服务随系统启动。
+1. 用管理 SSH 连接 `hk-xconnect-01.svc.plus`，按固定提交运行 `ansible-pull`，使用发布包的 SHA-256。Playbooks 负责非登录服务账号、S3FS、160 MiB `tmpfs`、挂载保护、vmauth 和独立 Fluxgate 站点。先运行 `--check` 验证主机输入，再执行部署。 [Playbooks 部署入口](https://github.com/ai-workspace-infra/playbooks/blob/76a1a023046b58c0eb400439875453a78d2174ff/roles/vhosts/victoria_archive/README.md)
+2. 分别交付 HK 的 S3FS 引导凭据、归档 HTTP 鉴权配置、SIT 的 S3 只读凭据。S3FS 身份在专用桶内使用 `GetBucketLocation`、`ListBucket`、`GetObject` 和 `PutObject`；SIT 身份只需列举和读取。桶的保留和清理由存储侧管理。核对 HK 上实际安装的 S3FS 版本、挂载类型和可用内存。
+3. Fluxgate 复用当前 443 listener，证书覆盖 `victoria-archive-hk.svc.plus`。vmauth 和归档进程各自监听回环地址。DNS 由入口管理流程指向采集端实际可达的 HK 地址。发布 DNS 前，可在实际采集端用 `curl --resolve "victoria-archive-hk.svc.plus:443:$HK_IP" -X POST https://victoria-archive-hk.svc.plus/api/v1/write` 验证 TLS、Host/SNI 和匿名写入返回 `401`。若选用 One 私网，以采集端到 One 地址的路径为准。
+
+## 首条指标验收
+
+在 SIT 用独立的 vmagent 采集一条带唯一 `proof` 标签的指标。为该实例配置固定的归档 URL、独立持久卷和归档鉴权文件。归档版 Prometheus Remote Write 使用 `-remoteWrite.forcePromProto=true`。测试实例可用 `-remoteWrite.maxBlockSize=1MiB` 和 `-remoteWrite.maxDiskUsagePerURL=512MiB`，其中队列路径通过 `-remoteWrite.tmpDataPath` 指定。生产队列按峰值流量和可承受中断时长测量后设定，并监控待发送字节和丢弃计数。 [vmagent 磁盘队列说明](https://docs.victoriametrics.com/victoriametrics/vmagent/#calculating-disk-space-for-persistence-queue)
+
+1. 记录采样时间、`proof` 标签、归档端应答和 S3 对象键。按接收时间的 UTC 小时定位 `metrics/` 下的对象。
+2. 在 SIT 用独立只读身份直接下载并校验该对象。成功导入隔离 VictoriaMetrics 后，用样本原始时间窗口和 `proof` 标签查询，核对时间戳及值。记录桶、对象键、负载 SHA-256 和查询结果。
+3. 在隔离采集实例上验证网络或归档端返回 `503` 时队列保留数据，恢复后查到故障期间原始时间戳的样本。日志和链路依次重复真实 S3 回读检查，分别用唯一日志标记及 Trace ID 查询。
 
 ## 对象格式
 
 键名为 `<signal>/YYYY/MM/DD/HH/<接收时间>-<随机ID>.batch`，时间统一 UTC。第一行是 UTF-8 JSON 元数据，换行后的全部字节是原始请求体。元数据记录协议路径、允许回放的请求头、请求体长度和 SHA-256，不保存入口鉴权信息。
 
-写入遵循 S3FS 的 `fsync` 和关闭语义，两者成功后才应答。写入失败可能留下残缺对象。回放前同时校验长度和 SHA-256，跳过校验失败的对象。网络超时后发送端重试可能形成重复归档，回放侧按需要消重。原始请求体可能含敏感字段，由采集端在发送前脱敏。
+写入遵循 S3FS 的 `fsync` 和关闭语义，两者成功后才应答。写入失败可能留下残缺对象。回放前同时校验长度和 SHA-256，跳过校验失败的对象。原始请求体可能含敏感字段，由采集端在发送前脱敏。
+
+为每个隔离回放目标记录已成功导入的桶和对象键。网络超时后的重试可能生成另一对象键。仅在确认属于同一次投递重试时，将路径、租户路由头及负载 SHA-256 相同的批次合并回放。缺失事件时间的相同日志可能是独立事件，保留其批次。若回放应答丢失，先按标记、样本时间或 Trace ID 查询目标，再决定是否重新导入该批次。
 
 回放时将 `/v1/traces` 和 `/v1/logs` 映射到对应 Victoria 引擎的 `/insert/opentelemetry/...` 路径。使用经授权的独立写凭据，并保留记录的压缩方式和协议头。
 
