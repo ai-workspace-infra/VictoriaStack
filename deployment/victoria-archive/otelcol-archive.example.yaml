@@ -1,0 +1,57 @@
+receivers:
+  otlp/archive_canary:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:14318
+        max_request_body_size: 4194304
+
+extensions:
+  basicauth/archive:
+    client_auth:
+      username: ${env:VICTORIA_ARCHIVE_USERNAME}
+      password: ${env:VICTORIA_ARCHIVE_PASSWORD}
+  file_storage/archive_logs:
+    directory: /var/lib/otelcol/archive-logs
+  file_storage/archive_traces:
+    directory: /var/lib/otelcol/archive-traces
+
+exporters:
+  otlphttp/archive_logs:
+    logs_endpoint: https://victoria-archive-hk.svc.plus/v1/logs
+    compression: gzip
+    auth:
+      authenticator: basicauth/archive
+    sending_queue:
+      enabled: true
+      num_consumers: 1
+      queue_size: 128
+      storage: file_storage/archive_logs
+    retry_on_failure:
+      enabled: true
+      max_elapsed_time: 0s
+  otlphttp/archive_traces:
+    traces_endpoint: https://victoria-archive-hk.svc.plus/v1/traces
+    compression: gzip
+    auth:
+      authenticator: basicauth/archive
+    sending_queue:
+      enabled: true
+      num_consumers: 1
+      queue_size: 128
+      storage: file_storage/archive_traces
+    retry_on_failure:
+      enabled: true
+      max_elapsed_time: 0s
+
+service:
+  telemetry:
+    metrics:
+      level: none
+  extensions: [basicauth/archive, file_storage/archive_logs, file_storage/archive_traces]
+  pipelines:
+    logs/archive_canary:
+      receivers: [otlp/archive_canary]
+      exporters: [otlphttp/archive_logs]
+    traces/archive_canary:
+      receivers: [otlp/archive_canary]
+      exporters: [otlphttp/archive_traces]
