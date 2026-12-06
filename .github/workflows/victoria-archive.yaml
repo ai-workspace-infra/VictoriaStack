@@ -1,0 +1,60 @@
+name: validate-victoria-archive
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/victoria-archive.yaml'
+      - 'deployment/victoria-archive/**'
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/victoria-archive.yaml'
+      - 'deployment/victoria-archive/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c # v6.1.0
+        with:
+          go-version-file: deployment/victoria-archive/go.mod
+          cache-dependency-path: deployment/victoria-archive/go.mod
+
+      - name: Test and build Go receiver
+        working-directory: deployment/victoria-archive
+        run: |
+          go test ./...
+          for arch in amd64 arm64; do
+            GOOS=linux GOARCH="$arch" CGO_ENABLED=0 \
+              go build -trimpath -ldflags='-s -w' \
+              -o "/tmp/victoria-archive-linux-$arch" .
+            file "/tmp/victoria-archive-linux-$arch"
+          done
+
+      - name: Build Linux S3FS credential helper
+        working-directory: deployment/victoria-archive
+        run: |
+          cc -O2 -Wall -Wextra -Werror -shared -fPIC \
+            credentials/s3fs-sts.c -o /tmp/victoria-archive-cred.so
+          file /tmp/victoria-archive-cred.so
+
+      - name: Check replay script syntax
+        working-directory: deployment/victoria-archive
+        run: |
+          python3 - <<'PY'
+          import ast
+          from pathlib import Path
+
+          ast.parse(Path("replay.py").read_text())
+          PY
