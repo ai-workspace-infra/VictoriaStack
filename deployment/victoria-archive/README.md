@@ -35,6 +35,12 @@ vmagent 用 `-remoteWrite.forcePromProto` 发送 Prometheus 协议。Vector 用 
 2. 在 SIT 用独立只读身份直接下载并校验该对象。成功导入隔离 VictoriaMetrics 后，用样本原始时间窗口和 `proof` 标签查询，核对时间戳及值。记录桶、对象键、负载 SHA-256 和查询结果。
 3. 在隔离采集实例上验证网络或归档端返回 `503` 时队列保留数据，恢复后查到故障期间原始时间戳的样本。日志和链路依次重复真实 S3 回读检查，分别用唯一日志标记及 Trace ID 查询。
 
+## OTLP 日志与链路归档
+
+`otelcol-archive.example.yaml` 用于独立的 OTel Collector Contrib 验收实例。日志和链路各有一个导出器、一份持久队列和独立的重试。部署时为两个目录分别挂载有容量约束的持久卷，由 Vault 交付归档用户名和密码。每个队列的 `queue_size` 限制待发送请求数，持久卷限制实际磁盘用量。保留已有实时流水线，按实际采集端测得的流量调整归档队列。 [OTel Collector v0.114.0 队列配置](https://github.com/open-telemetry/opentelemetry-collector/blob/v0.114.0/exporter/exporterhelper/README.md#persistent-queue)
+
+对 SIT 的 VictoriaLogs，使用 `/select/logsql/query` 按唯一日志标记查询。对 VictoriaTraces，使用 `/select/jaeger/api/traces/<trace_id>` 核对 Span。先用隔离对象验证回放，再接入持续投递。 [VictoriaLogs 查询](https://docs.victoriametrics.com/victorialogs/querying/) · [VictoriaTraces 查询](https://docs.victoriametrics.com/victoriatraces/querying/)
+
 ## 对象格式
 
 键名为 `<signal>/YYYY/MM/DD/HH/<接收时间>-<随机ID>.batch`，时间统一 UTC。第一行是 UTF-8 JSON 元数据，换行后的全部字节是原始请求体。元数据记录协议路径、允许回放的请求头、请求体长度和 SHA-256，不保存入口鉴权信息。
