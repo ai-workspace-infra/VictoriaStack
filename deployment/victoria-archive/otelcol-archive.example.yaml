@@ -17,7 +17,7 @@ extensions:
 
 exporters:
   otlphttp/archive_logs:
-    logs_endpoint: https://victoria-archive-hk.svc.plus/v1/logs
+    logs_endpoint: https://victoria-archive.svc.plus/v1/logs
     compression: gzip
     auth:
       authenticator: basicauth/archive
@@ -30,7 +30,7 @@ exporters:
       enabled: true
       max_elapsed_time: 0s
   otlphttp/archive_traces:
-    traces_endpoint: https://victoria-archive-hk.svc.plus/v1/traces
+    traces_endpoint: https://victoria-archive.svc.plus/v1/traces
     compression: gzip
     auth:
       authenticator: basicauth/archive

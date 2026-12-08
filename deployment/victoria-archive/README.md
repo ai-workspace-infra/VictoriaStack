@@ -4,7 +4,7 @@
 
 ```text
 SIT 采集端
-  ├─ 归档 → https://victoria-archive-hk.svc.plus → Fluxgate → vmauth → 归档服务 → S3FS → S3
+  ├─ 归档 → https://victoria-archive.svc.plus → Fluxgate → vmauth → 归档服务 → S3FS → S3
   └─ 实时 → 查询节点的 VictoriaMetrics / VictoriaLogs / VictoriaTraces ← Grafana
 
 历史回放 → 查询节点直接从 S3 下载 → 校验并导入对应 Victoria 引擎
@@ -25,7 +25,7 @@ vmagent 用 `-remoteWrite.forcePromProto` 发送 Prometheus 协议。Vector 用 
 
 1. 用管理 SSH 连接 `hk-xconnect-01.svc.plus`，按固定提交运行 `ansible-pull`，使用发布包的 SHA-256。Playbooks 负责非登录服务账号、S3FS、160 MiB `tmpfs`、挂载保护、vmauth 和独立 Fluxgate 站点。先运行 `--check` 验证主机输入，再执行部署。 [Playbooks 部署入口](https://github.com/ai-workspace-infra/playbooks/blob/76a1a023046b58c0eb400439875453a78d2174ff/roles/vhosts/victoria_archive/README.md)
 2. 分别交付 HK 的 S3FS 引导凭据、归档 HTTP 鉴权配置、SIT 的 S3 只读凭据。S3FS 身份在专用桶内使用 `GetBucketLocation`、`ListBucket`、`GetObject` 和 `PutObject`；SIT 身份只需列举和读取。桶的保留和清理由存储侧管理。核对 HK 上实际安装的 S3FS 版本、挂载类型和可用内存。
-3. Fluxgate 复用当前 443 listener，证书覆盖 `victoria-archive-hk.svc.plus`。vmauth 和归档进程各自监听回环地址。DNS 由入口管理流程指向采集端实际可达的 HK 地址。发布 DNS 前，可在实际采集端用 `curl --resolve "victoria-archive-hk.svc.plus:443:$HK_IP" -X POST https://victoria-archive-hk.svc.plus/api/v1/write` 验证 TLS、Host/SNI 和匿名写入返回 `401`。若选用 One 私网，以采集端到 One 地址的路径为准。
+3. Fluxgate 复用当前 443 listener，证书覆盖 `victoria-archive.svc.plus`。vmauth 和归档进程各自监听回环地址。DNS 由入口管理流程指向采集端实际可达的 HK 地址。发布 DNS 前，可在实际采集端用 `curl --resolve "victoria-archive.svc.plus:443:$HK_IP" -X POST https://victoria-archive.svc.plus/api/v1/write` 验证 TLS、Host/SNI 和匿名写入返回 `401`。若选用 One 私网，以采集端到 One 地址的路径为准。
 
 ## 首条指标验收
 
