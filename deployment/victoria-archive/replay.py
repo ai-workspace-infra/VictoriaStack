@@ -10,6 +10,8 @@ from urllib.parse import urlsplit
 
 MAX_PAYLOAD = 4 << 20
 ROUTES = {
+    "/v1/metrics": "/opentelemetry/v1/metrics",
+    "/insert/opentelemetry/v1/metrics": "/opentelemetry/v1/metrics",
     "/api/v1/write": "/api/v1/write",
     "/insert/jsonline": "/insert/jsonline",
     "/v1/logs": "/insert/opentelemetry/v1/logs",
