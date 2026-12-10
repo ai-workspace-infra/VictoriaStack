@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,14 +15,75 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 )
 
-const maxPayload = 4 << 20
+const (
+	maxPayload      = 4 << 20
+	defaultSlotLimit = 16
+	maxSlotLimit     = 64
+	defaultSlotWait  = 5 * time.Second
+)
 
 type gateway struct {
-	root  *os.Root
-	slots chan struct{}
+	root        *os.Root
+	slots       chan struct{}
+	signalSlots map[string]chan struct{}
+	slotTimeout time.Duration
+	dirs        sync.Map
+}
+
+// newGateway constructs an archive gateway with per-signal concurrency slots so
+// high-volume metrics traffic cannot starve logs or traces under S3FS latency.
+func newGateway(root *os.Root, perSignalConcurrency int) *gateway {
+	limit := perSignalConcurrency
+	if limit < 1 {
+		limit = defaultSlotLimit
+	}
+	if limit > maxSlotLimit {
+		limit = maxSlotLimit
+	}
+	return &gateway{
+		root: root,
+		signalSlots: map[string]chan struct{}{
+			"metrics": make(chan struct{}, limit),
+			"logs":    make(chan struct{}, limit),
+			"traces":  make(chan struct{}, limit),
+		},
+		slotTimeout: defaultSlotWait,
+	}
+}
+
+func (g *gateway) acquireSlot(ctx context.Context, signal string) (func(), bool) {
+	ch := g.slots
+	if g.signalSlots != nil {
+		if sc, ok := g.signalSlots[signal]; ok {
+			ch = sc
+		}
+	}
+	if ch == nil {
+		return func() {}, true
+	}
+	wait := g.slotTimeout
+	if wait <= 0 {
+		select {
+		case ch <- struct{}{}:
+			return func() { <-ch }, true
+		default:
+			return nil, false
+		}
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, true
+	case <-ctx.Done():
+		return nil, false
+	case <-timer.C:
+		return nil, false
+	}
 }
 
 type archiveHeader struct {
@@ -71,13 +133,12 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	select {
-	case g.slots <- struct{}{}:
-		defer func() { <-g.slots }()
-	default:
+	release, acquired := g.acquireSlot(r.Context(), signal)
+	if !acquired {
 		http.Error(w, "archive busy", http.StatusServiceUnavailable)
 		return
 	}
+	defer release()
 
 	payload, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPayload))
 	if err != nil {
@@ -125,9 +186,20 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (g *gateway) ensureDir(dir string) error {
+	if _, ok := g.dirs.Load(dir); ok {
+		return nil
+	}
+	if err := g.root.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	g.dirs.Store(dir, struct{}{})
+	return nil
+}
+
 func (g *gateway) write(signal string, header archiveHeader, payload []byte) error {
 	dir := path.Join(signal, header.ReceivedAt.Format("2006/01/02/15"))
-	if err := g.root.MkdirAll(dir, 0700); err != nil {
+	if err := g.ensureDir(dir); err != nil {
 		return err
 	}
 	// A new object per batch avoids S3FS append and rename operations.
@@ -137,13 +209,18 @@ func (g *gateway) write(signal string, header archiveHeader, payload []byte) err
 		return err
 	}
 	file, err := g.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if errors.Is(err, os.ErrNotExist) {
+		// Reconcile stale dir cache if the target hour directory was removed externally.
+		g.dirs.Delete(dir)
+		if mkErr := g.ensureDir(dir); mkErr != nil {
+			return mkErr
+		}
+		file, err = g.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	}
 	if err != nil {
 		return err
 	}
 	_, writeErr := io.Copy(file, io.MultiReader(&prefix, bytes.NewReader(payload)))
-	if writeErr == nil {
-		writeErr = file.Sync()
-	}
 	closeErr := file.Close()
 	// Failed batches may leave artifacts. Readers verify size and checksum
 	// before replay, and writers never delete or overwrite an object.

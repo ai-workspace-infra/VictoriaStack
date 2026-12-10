@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestArchiveBatches(t *testing.T) {
@@ -21,7 +23,10 @@ func TestArchiveBatches(t *testing.T) {
 		status                                     int
 	}{
 		{"metrics", "/api/v1/write", "application/x-protobuf", "snappy", "", 204},
+		{"metrics", "/v1/metrics", "application/x-protobuf", "gzip", "", 200},
+		{"metrics", "/insert/opentelemetry/v1/metrics", "application/x-protobuf", "gzip", "", 200},
 		{"logs", "/insert/jsonline", "application/x-ndjson", "", "", 204},
+		{"logs", "/v1/logs", "application/x-protobuf", "gzip", "", 200},
 		{"traces", "/v1/traces", "application/json", "", "{}", 200},
 		{"traces", "/insert/opentelemetry/v1/traces", "application/x-protobuf", "gzip", "", 200},
 		{"logs", "/insert/opentelemetry/v1/logs", "application/x-protobuf", "gzip", "", 200},
@@ -140,5 +145,54 @@ func TestFluxgateHostRouteUsesSeparateTLSHostAndLoopbackVmauth(t *testing.T) {
 	}
 	if strings.Contains(text, "handle_path") || strings.Contains(text, "VICTORIA_ARCHIVE_TLS") || strings.Contains(text, "victoria-archive.svc.plus:443 {") {
 		t.Fatal("archive route must use a literal Fluxgate site block on the existing HTTPS listener")
+	}
+}
+
+func TestPerSignalIsolationAndDirCacheRetry(t *testing.T) {
+	base := t.TempDir()
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	g := newGateway(root, 1)
+	g.slotTimeout = 15 * time.Millisecond
+
+	// Saturate the metrics signal slot.
+	releaseMetrics, ok := g.acquireSlot(context.Background(), "metrics")
+	if !ok {
+		t.Fatal("expected initial metrics slot acquisition")
+	}
+	defer releaseMetrics()
+
+	// Another metrics request should time out with 503.
+	mReq := httptest.NewRequest(http.MethodPost, "/v1/metrics", bytes.NewReader([]byte{0x01}))
+	mReq.Header.Set("Content-Type", "application/x-protobuf")
+	mRec := httptest.NewRecorder()
+	g.ServeHTTP(mRec, mReq)
+	if mRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when metrics slots full, got %d", mRec.Code)
+	}
+
+	// Logs must remain unblocked while metrics slots are saturated.
+	lReq := httptest.NewRequest(http.MethodPost, "/v1/logs", bytes.NewReader([]byte{0x02}))
+	lReq.Header.Set("Content-Type", "application/x-protobuf")
+	lRec := httptest.NewRecorder()
+	g.ServeHTTP(lRec, lReq)
+	if lRec.Code != http.StatusOK {
+		t.Fatalf("expected logs to bypass metrics saturation with 200, got %d", lRec.Code)
+	}
+
+	// Remove cached directory externally and confirm write recovers transparently.
+	if err := os.RemoveAll(filepath.Join(base, "logs")); err != nil {
+		t.Fatal(err)
+	}
+	lReq2 := httptest.NewRequest(http.MethodPost, "/v1/logs", bytes.NewReader([]byte{0x03}))
+	lReq2.Header.Set("Content-Type", "application/x-protobuf")
+	lRec2 := httptest.NewRecorder()
+	g.ServeHTTP(lRec2, lReq2)
+	if lRec2.Code != http.StatusOK {
+		t.Fatalf("expected logs write to recover missing cached dir, got %d", lRec2.Code)
 	}
 }
