@@ -36,7 +36,7 @@ type archiveHeader struct {
 func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var signal string
 	switch r.URL.EscapedPath() {
-	case "/api/v1/write":
+	case "/api/v1/write", "/v1/metrics", "/insert/opentelemetry/v1/metrics":
 		signal = "metrics"
 	case "/insert/jsonline", "/v1/logs", "/insert/opentelemetry/v1/logs":
 		signal = "logs"
@@ -58,13 +58,13 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	encoding := strings.ToLower(r.Header.Get("Content-Encoding"))
-	otlp := signal == "traces" || strings.HasSuffix(r.URL.Path, "/v1/logs")
+	otlp := signal == "traces" || strings.HasSuffix(r.URL.Path, "/v1/logs") || strings.HasSuffix(r.URL.Path, "/v1/metrics")
 	version := r.Header.Get("X-Prometheus-Remote-Write-Version")
 	switch {
 	case err != nil,
 		otlp && media != "application/x-protobuf" && media != "application/json",
 		otlp && encoding != "" && encoding != "gzip",
-		signal == "metrics" && (media != "application/x-protobuf" || encoding != "snappy" || (version != "" && version != "0.1.0")),
+		!otlp && signal == "metrics" && (media != "application/x-protobuf" || encoding != "snappy" || (version != "" && version != "0.1.0")),
 		!otlp && signal == "logs" && media != "application/x-ndjson" && media != "application/json" && media != "application/stream+json",
 		!otlp && signal == "logs" && encoding != "" && encoding != "gzip":
 		http.Error(w, "unsupported telemetry format", http.StatusUnsupportedMediaType)
