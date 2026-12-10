@@ -16,6 +16,7 @@ import (
 func main() {
 	port := flag.Int("port", 18428, "loopback HTTP port")
 	mount := flag.String("mount", "/srv/victoria_archive", "s3fs mount point")
+	concurrency := flag.Int("concurrency", defaultSlotLimit, "concurrent archive writes per telemetry signal")
 	flag.Parse()
 
 	root, err := os.OpenRoot(*mount)
@@ -29,10 +30,10 @@ func main() {
 
 	server := http.Server{
 		Addr:              net.JoinHostPort("127.0.0.1", strconv.Itoa(*port)),
-		Handler:           &gateway{root: root, slots: make(chan struct{}, 4)},
+		Handler:           newGateway(root, *concurrency),
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      90 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      120 * time.Second,
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 	}
