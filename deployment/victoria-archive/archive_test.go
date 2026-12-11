@@ -308,3 +308,100 @@ func TestBasicAuthEnforcement(t *testing.T) {
 		t.Fatalf("expected 200 for valid auth, got %d: %s", okRec.Code, okRec.Body.String())
 	}
 }
+
+func TestReadArchiveListAndDownload(t *testing.T) {
+	base := t.TempDir()
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	// Write two settled batches (metrics and logs).
+	w := newGateway(root, 1)
+	for _, tc := range []struct {
+		path, media string
+		body        []byte
+	}{
+		{"/v1/metrics", "application/x-protobuf", []byte("metric-bytes-1")},
+		{"/v1/logs", "application/x-protobuf", []byte("log-bytes-2")},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, bytes.NewReader(tc.body))
+		req.Header.Set("Content-Type", tc.media)
+		rec := httptest.NewRecorder()
+		w.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("write failed: %d", rec.Code)
+		}
+	}
+	// Backdate files past settleAge so readGateway considers them settled.
+	past := time.Now().Add(-5 * time.Second)
+	_ = filepath.Walk(base, func(p string, info os.FileInfo, walkErr error) error {
+		if walkErr == nil && !info.IsDir() {
+			_ = os.Chtimes(p, past, past)
+		}
+		return nil
+	})
+
+	rg := newReadGateway(root, []basicUser{{Username: "obs-archive-reader", Password: "ro-password"}})
+
+	// /healthz returns 200.
+	hRec := httptest.NewRecorder()
+	rg.ServeHTTP(hRec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if hRec.Code != http.StatusOK {
+		t.Fatalf("/healthz got %d", hRec.Code)
+	}
+
+	// Unauth list -> 401.
+	unauthRec := httptest.NewRecorder()
+	rg.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodGet, "/archive/v1/batches", nil))
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", unauthRec.Code)
+	}
+
+	// POST -> 405 read-only.
+	postReq := httptest.NewRequest(http.MethodPost, "/archive/v1/batches", nil)
+	postReq.SetBasicAuth("obs-archive-reader", "ro-password")
+	postRec := httptest.NewRecorder()
+	rg.ServeHTTP(postRec, postReq)
+	if postRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405, got %d", postRec.Code)
+	}
+
+	// Authenticated list metrics -> 1 item.
+	listReq := httptest.NewRequest(http.MethodGet, "/archive/v1/batches?signal=metrics&limit=10", nil)
+	listReq.SetBasicAuth("obs-archive-reader", "ro-password")
+	listRec := httptest.NewRecorder()
+	rg.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list got %d: %s", listRec.Code, listRec.Body.String())
+	}
+	var listed listBatchesResponse
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Batches) != 1 || listed.Batches[0].Signal != "metrics" || listed.Batches[0].Size != len("metric-bytes-1") {
+		t.Fatalf("unexpected list response: %+v", listed)
+	}
+
+	// Download by key and verify X-Archive-SHA256 + body.
+	dlReq := httptest.NewRequest(http.MethodGet, "/archive/v1/batches/download?key="+listed.Batches[0].Key, nil)
+	dlReq.SetBasicAuth("obs-archive-reader", "ro-password")
+	dlRec := httptest.NewRecorder()
+	rg.ServeHTTP(dlRec, dlReq)
+	if dlRec.Code != http.StatusOK {
+		t.Fatalf("download got %d: %s", dlRec.Code, dlRec.Body.String())
+	}
+	if dlRec.Header().Get("X-Archive-SHA256") != listed.Batches[0].SHA256 {
+		t.Fatalf("sha256 header mismatch: %q vs %q", dlRec.Header().Get("X-Archive-SHA256"), listed.Batches[0].SHA256)
+	}
+
+	// Path traversal rejected -> 400.
+	travReq := httptest.NewRequest(http.MethodGet, "/archive/v1/batches/download?key=../../etc/passwd", nil)
+	travReq.SetBasicAuth("obs-archive-reader", "ro-password")
+	travRec := httptest.NewRecorder()
+	rg.ServeHTTP(travRec, travReq)
+	if travRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for traversal, got %d", travRec.Code)
+	}
+}

@@ -170,7 +170,11 @@ func loadAuthUsers(configPath string) ([]basicUser, error) {
 }
 
 func (g *gateway) authorized(r *http.Request) bool {
-	if len(g.users) == 0 {
+	return checkBasicAuth(g.users, r)
+}
+
+func checkBasicAuth(users []basicUser, r *http.Request) bool {
+	if len(users) == 0 {
 		return true
 	}
 	u, p, ok := r.BasicAuth()
@@ -178,7 +182,7 @@ func (g *gateway) authorized(r *http.Request) bool {
 		return false
 	}
 	matched := false
-	for _, candidate := range g.users {
+	for _, candidate := range users {
 		uOK := subtle.ConstantTimeCompare([]byte(u), []byte(candidate.Username)) == 1
 		pOK := subtle.ConstantTimeCompare([]byte(p), []byte(candidate.Password)) == 1
 		if uOK && pOK {
