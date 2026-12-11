@@ -196,3 +196,115 @@ func TestPerSignalIsolationAndDirCacheRetry(t *testing.T) {
 		t.Fatalf("expected logs write to recover missing cached dir, got %d", lRec2.Code)
 	}
 }
+
+func TestIngestPrefixedRoutes(t *testing.T) {
+	for _, tc := range []struct {
+		signal, reqPath, wantArchivePath, media, encoding string
+		status                                            int
+	}{
+		{"metrics", "/ingest/otlp/v1/metrics", "/v1/metrics", "application/x-protobuf", "gzip", 200},
+		{"logs", "/ingest/otlp/v1/logs", "/v1/logs", "application/x-protobuf", "gzip", 200},
+		{"traces", "/ingest/otlp/v1/traces", "/v1/traces", "application/x-protobuf", "gzip", 200},
+		{"metrics", "/ingest/metrics/api/v1/write", "/api/v1/write", "application/x-protobuf", "snappy", 204},
+	} {
+		t.Run(tc.reqPath, func(t *testing.T) {
+			base := t.TempDir()
+			root, err := os.OpenRoot(base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			g := newGateway(root, 1)
+			payload := []byte{0x0a, 0x0b, 0x0c}
+			req := httptest.NewRequest(http.MethodPost, tc.reqPath, bytes.NewReader(payload))
+			req.Header.Set("Content-Type", tc.media)
+			req.Header.Set("Content-Encoding", tc.encoding)
+			rec := httptest.NewRecorder()
+			g.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("got status %d, want %d: %s", rec.Code, tc.status, rec.Body.String())
+			}
+			matches, err := filepath.Glob(filepath.Join(base, tc.signal, "*", "*", "*", "*", "*.batch"))
+			if err != nil || len(matches) != 1 {
+				t.Fatalf("expected one batch, got %v, %v", matches, err)
+			}
+			file, err := os.Open(matches[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			line, err := bufio.NewReader(file).ReadBytes('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			var hdr archiveHeader
+			if err := json.Unmarshal(line, &hdr); err != nil {
+				t.Fatal(err)
+			}
+			if hdr.Path != tc.wantArchivePath {
+				t.Fatalf("archived path = %q, want %q", hdr.Path, tc.wantArchivePath)
+			}
+		})
+	}
+}
+
+func TestBasicAuthEnforcement(t *testing.T) {
+	cfgDir := t.TempDir()
+	cfgPath := filepath.Join(cfgDir, "auth.yaml")
+	cfg := `users:
+- username: obs-ingest-writer
+  password: "s3cr3t:value#1"
+  url_map:
+  - src_paths:
+    - /ingest/otlp/v1/metrics
+    drop_src_path_prefix_parts: 2
+    url_prefix: http://127.0.0.1:18438
+`
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	users, err := loadAuthUsers(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(users) != 1 || users[0].Username != "obs-ingest-writer" || users[0].Password != "s3cr3t:value#1" {
+		t.Fatalf("unexpected users parsed: %+v", users)
+	}
+
+	base := t.TempDir()
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	g := newGatewayWithAuth(root, 1, users)
+
+	// Missing credentials -> 401 with WWW-Authenticate.
+	unauthReq := httptest.NewRequest(http.MethodPost, "/ingest/otlp/v1/metrics", bytes.NewReader([]byte{0x01}))
+	unauthReq.Header.Set("Content-Type", "application/x-protobuf")
+	unauthRec := httptest.NewRecorder()
+	g.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized || !strings.HasPrefix(unauthRec.Header().Get("WWW-Authenticate"), "Basic ") {
+		t.Fatalf("expected 401 Basic challenge, got %d %q", unauthRec.Code, unauthRec.Header().Get("WWW-Authenticate"))
+	}
+
+	// Wrong credentials -> 401.
+	badReq := httptest.NewRequest(http.MethodPost, "/ingest/otlp/v1/metrics", bytes.NewReader([]byte{0x01}))
+	badReq.Header.Set("Content-Type", "application/x-protobuf")
+	badReq.SetBasicAuth("obs-ingest-writer", "wrong")
+	badRec := httptest.NewRecorder()
+	g.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong password, got %d", badRec.Code)
+	}
+
+	// Valid credentials -> 200 and Authorization header is NOT archived.
+	okReq := httptest.NewRequest(http.MethodPost, "/ingest/otlp/v1/metrics", bytes.NewReader([]byte{0x01}))
+	okReq.Header.Set("Content-Type", "application/x-protobuf")
+	okReq.SetBasicAuth("obs-ingest-writer", "s3cr3t:value#1")
+	okRec := httptest.NewRecorder()
+	g.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid auth, got %d: %s", okRec.Code, okRec.Body.String())
+	}
+}

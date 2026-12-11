@@ -17,7 +17,17 @@ func main() {
 	port := flag.Int("port", 18428, "loopback HTTP port")
 	mount := flag.String("mount", "/srv/victoria_archive", "s3fs mount point")
 	concurrency := flag.Int("concurrency", defaultSlotLimit, "concurrent archive writes per telemetry signal")
+	authConfig := flag.String("auth-config", "", "optional vmauth-compatible Basic Auth config file")
 	flag.Parse()
+
+	var users []basicUser
+	if *authConfig != "" {
+		loaded, err := loadAuthUsers(*authConfig)
+		if err != nil {
+			log.Fatal(err)
+		}
+		users = loaded
+	}
 
 	root, err := os.OpenRoot(*mount)
 	if err != nil {
@@ -30,7 +40,7 @@ func main() {
 
 	server := http.Server{
 		Addr:              net.JoinHostPort("127.0.0.1", strconv.Itoa(*port)),
-		Handler:           newGateway(root, *concurrency),
+		Handler:           newGatewayWithAuth(root, *concurrency, users),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      120 * time.Second,
