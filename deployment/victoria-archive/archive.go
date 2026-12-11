@@ -1,19 +1,23 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"mime"
 	"net/http"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,17 +30,27 @@ const (
 	defaultSlotWait  = 5 * time.Second
 )
 
+type basicUser struct {
+	Username string
+	Password string
+}
+
 type gateway struct {
 	root        *os.Root
 	slots       chan struct{}
 	signalSlots map[string]chan struct{}
 	slotTimeout time.Duration
 	dirs        sync.Map
+	users       []basicUser
 }
 
 // newGateway constructs an archive gateway with per-signal concurrency slots so
-// high-volume metrics traffic cannot starve logs or traces under S3FS latency.
+// high-volume metrics traffic cannot starve logs or traces under FUSE latency.
 func newGateway(root *os.Root, perSignalConcurrency int) *gateway {
+	return newGatewayWithAuth(root, perSignalConcurrency, nil)
+}
+
+func newGatewayWithAuth(root *os.Root, perSignalConcurrency int, users []basicUser) *gateway {
 	limit := perSignalConcurrency
 	if limit < 1 {
 		limit = defaultSlotLimit
@@ -52,7 +66,130 @@ func newGateway(root *os.Root, perSignalConcurrency int) *gateway {
 			"traces":  make(chan struct{}, limit),
 		},
 		slotTimeout: defaultSlotWait,
+		users:       users,
 	}
+}
+
+func unquoteYAMLValue(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		if u, err := strconv.Unquote(s); err == nil {
+			return u
+		}
+	}
+	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
+		return strings.ReplaceAll(s[1:len(s)-1], "''", "'")
+	}
+	return s
+}
+
+// loadAuthUsers parses vmauth-compatible users YAML or username:password lines.
+func loadAuthUsers(configPath string) ([]basicUser, error) {
+	f, err := os.Open(configPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	var users []basicUser
+	var cur basicUser
+	hasCur := false
+	flush := func() {
+		if hasCur {
+			users = append(users, cur)
+			cur = basicUser{}
+			hasCur = false
+		}
+	}
+
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		trimmed := strings.TrimSpace(scanner.Text())
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "- ") {
+			item := strings.TrimSpace(strings.TrimPrefix(trimmed, "- "))
+			if k, v, ok := strings.Cut(item, ":"); ok {
+				key := strings.TrimSpace(k)
+				val := unquoteYAMLValue(v)
+				switch key {
+				case "username":
+					flush()
+					cur.Username = val
+					hasCur = true
+				case "password":
+					if hasCur && cur.Password != "" {
+						flush()
+					}
+					cur.Password = val
+					hasCur = true
+				}
+			}
+			continue
+		}
+		if k, v, ok := strings.Cut(trimmed, ":"); ok {
+			key := strings.TrimSpace(k)
+			val := unquoteYAMLValue(v)
+			switch key {
+			case "users":
+				continue
+			case "username":
+				if hasCur && cur.Username != "" {
+					flush()
+				}
+				cur.Username = val
+				hasCur = true
+			case "password":
+				cur.Password = val
+				hasCur = true
+			case "url_map", "src_paths", "drop_src_path_prefix_parts", "url_prefix", "url_map_default", "retry_status_codes", "headers":
+				continue
+			default:
+				if !strings.HasPrefix(trimmed, "url_") && !strings.Contains(trimmed, " ") && val != "" && key != "" && !hasCur {
+					// Support plain username:password lines outside YAML sections.
+					users = append(users, basicUser{Username: key, Password: val})
+				}
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	flush()
+
+	if len(users) == 0 {
+		return nil, errors.New("no valid users found in auth config")
+	}
+	for i, u := range users {
+		if u.Username == "" || u.Password == "" {
+			return nil, fmt.Errorf("auth user entry %d missing username or password", i)
+		}
+	}
+	return users, nil
+}
+
+func (g *gateway) authorized(r *http.Request) bool {
+	return checkBasicAuth(g.users, r)
+}
+
+func checkBasicAuth(users []basicUser, r *http.Request) bool {
+	if len(users) == 0 {
+		return true
+	}
+	u, p, ok := r.BasicAuth()
+	if !ok {
+		return false
+	}
+	matched := false
+	for _, candidate := range users {
+		uOK := subtle.ConstantTimeCompare([]byte(u), []byte(candidate.Username)) == 1
+		pOK := subtle.ConstantTimeCompare([]byte(p), []byte(candidate.Password)) == 1
+		if uOK && pOK {
+			matched = true
+		}
+	}
+	return matched
 }
 
 func (g *gateway) acquireSlot(ctx context.Context, signal string) (func(), bool) {
@@ -96,14 +233,33 @@ type archiveHeader struct {
 }
 
 func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !g.authorized(r) {
+		w.Header().Set("WWW-Authenticate", `Basic realm="obs-ingest"`)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
 	var signal string
+	archivePath := r.URL.Path
 	switch r.URL.EscapedPath() {
 	case "/api/v1/write", "/v1/metrics", "/insert/opentelemetry/v1/metrics":
 		signal = "metrics"
+	case "/ingest/otlp/v1/metrics":
+		signal = "metrics"
+		archivePath = "/v1/metrics"
+	case "/ingest/metrics/api/v1/write":
+		signal = "metrics"
+		archivePath = "/api/v1/write"
 	case "/insert/jsonline", "/v1/logs", "/insert/opentelemetry/v1/logs":
 		signal = "logs"
+	case "/ingest/otlp/v1/logs":
+		signal = "logs"
+		archivePath = "/v1/logs"
 	case "/v1/traces", "/insert/opentelemetry/v1/traces":
 		signal = "traces"
+	case "/ingest/otlp/v1/traces":
+		signal = "traces"
+		archivePath = "/v1/traces"
 	default:
 		http.NotFound(w, r)
 		return
@@ -120,7 +276,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	encoding := strings.ToLower(r.Header.Get("Content-Encoding"))
-	otlp := signal == "traces" || strings.HasSuffix(r.URL.Path, "/v1/logs") || strings.HasSuffix(r.URL.Path, "/v1/metrics")
+	otlp := signal == "traces" || strings.HasSuffix(archivePath, "/v1/logs") || strings.HasSuffix(archivePath, "/v1/metrics")
 	version := r.Header.Get("X-Prometheus-Remote-Write-Version")
 	switch {
 	case err != nil,
@@ -165,7 +321,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	checksum := sha256.Sum256(payload)
 	header := archiveHeader{
-		Version: 1, ReceivedAt: time.Now().UTC(), Path: r.URL.Path,
+		Version: 1, ReceivedAt: time.Now().UTC(), Path: archivePath,
 		Headers: headers, Size: len(payload), SHA256: hex.EncodeToString(checksum[:]),
 	}
 	if err := g.write(signal, header, payload); err != nil {
