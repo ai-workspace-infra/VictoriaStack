@@ -42,6 +42,13 @@ type listBatchesResponse struct {
 	HasMore    bool        `json:"has_more"`
 }
 
+// Every descendant begins with dir + "/". A directory that sorts entirely
+// before the exclusive cursor cannot contain any result for this page.
+func directoryBeforeCursor(dir, after string) bool {
+	prefix := dir + "/"
+	return after != "" && prefix < after && !strings.HasPrefix(after, prefix)
+}
+
 func newReadGateway(root *os.Root, users []basicUser) *readGateway {
 	return &readGateway{root: root, users: users}
 }
@@ -142,6 +149,9 @@ func (g *readGateway) handleList(w http.ResponseWriter, r *http.Request) {
 				return walkErr
 			}
 			if d.IsDir() {
+				if directoryBeforeCursor(p, after) {
+					return fs.SkipDir
+				}
 				return nil
 			}
 			if !strings.HasSuffix(p, ".batch") {
