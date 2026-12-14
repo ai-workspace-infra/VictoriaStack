@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -130,10 +131,17 @@ func (g *readGateway) handleList(w http.ResponseWriter, r *http.Request) {
 
 	for _, sig := range signals {
 		if _, err := fs.Stat(rootFS, sig); err != nil {
-			continue
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			http.Error(w, "archive unavailable", http.StatusServiceUnavailable)
+			return
 		}
-		_ = fs.WalkDir(rootFS, sig, func(p string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil || d.IsDir() {
+		err := fs.WalkDir(rootFS, sig, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() {
 				return nil
 			}
 			if !strings.HasSuffix(p, ".batch") {
@@ -143,12 +151,19 @@ func (g *readGateway) handleList(w http.ResponseWriter, r *http.Request) {
 				return nil
 			}
 			info, err := d.Info()
-			if err != nil || info.Size() == 0 || info.ModTime().After(cutoff) {
+			if err != nil {
+				return err
+			}
+			if info.ModTime().After(cutoff) {
 				return nil
 			}
 			candidates = append(candidates, candidate{signal: sig, key: p})
 			return nil
 		})
+		if err != nil {
+			http.Error(w, "archive unavailable", http.StatusServiceUnavailable)
+			return
+		}
 	}
 
 	sort.Slice(candidates, func(i, j int) bool {
@@ -158,13 +173,14 @@ func (g *readGateway) handleList(w http.ResponseWriter, r *http.Request) {
 	items := make([]batchItem, 0, min(limit, len(candidates)))
 	hasMore := false
 	for i, c := range candidates {
-		hdr, err := g.readBatchHeader(c.key)
-		if err != nil {
-			continue
-		}
 		if len(items) >= limit {
 			hasMore = i < len(candidates)
 			break
+		}
+		hdr, err := g.readBatchHeader(c.key)
+		if err != nil {
+			http.Error(w, "archive unavailable", http.StatusServiceUnavailable)
+			return
 		}
 		items = append(items, batchItem{
 			Key:        c.key,
