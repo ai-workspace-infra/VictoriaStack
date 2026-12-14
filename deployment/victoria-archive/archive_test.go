@@ -435,3 +435,23 @@ func TestArchiveListDoesNotSkipCorruptSettledBatch(t *testing.T) {
 		t.Fatalf("got status %d and body %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestDirectoryBeforeCursor(t *testing.T) {
+	for _, tc := range []struct {
+		dir, cursor string
+		skip        bool
+	}{
+		{"metrics", "", false},
+		{"metrics", "metrics/2026/12/14/00/b.batch", false},
+		{"metrics/2026/12/13", "metrics/2026/12/14/00/b.batch", true},
+		{"metrics/2026/12/14/00", "metrics/2026/12/14/00/b.batch", false},
+		{"metrics/2026/12/14/01", "metrics/2026/12/14/00/b.batch", false},
+		{"logs", "metrics/2026/12/14/00/b.batch", true},
+		{"traces", "metrics/2026/12/14/00/b.batch", false},
+		{"metrics/a", "metrics/a0/b.batch", true},
+	} {
+		if got := directoryBeforeCursor(tc.dir, tc.cursor); got != tc.skip {
+			t.Errorf("directoryBeforeCursor(%q, %q) = %v", tc.dir, tc.cursor, got)
+		}
+	}
+}
