@@ -405,3 +405,33 @@ func TestReadArchiveListAndDownload(t *testing.T) {
 		t.Fatalf("expected 400 for traversal, got %d", travRec.Code)
 	}
 }
+
+func TestArchiveListDoesNotSkipCorruptSettledBatch(t *testing.T) {
+	base := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "metrics"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, data string }{
+		{"a.batch", "{invalid\n"},
+		{"b.batch", `{"version":1,"size":1}` + "\n" + "x"},
+	} {
+		p := filepath.Join(base, "metrics", tc.name)
+		if err := os.WriteFile(p, []byte(tc.data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		past := time.Now().Add(-5 * time.Second)
+		if err := os.Chtimes(p, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	rec := httptest.NewRecorder()
+	newReadGateway(root, nil).handleList(rec, httptest.NewRequest(http.MethodGet, "/archive/v1/batches?signal=metrics", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("got status %d and body %s", rec.Code, rec.Body.String())
+	}
+}
